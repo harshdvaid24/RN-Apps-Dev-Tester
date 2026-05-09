@@ -1,0 +1,40 @@
+{
+  "name": "rn-cli-orchestrator-mcp",
+  "version": "0.2.0",
+  "description": "RN CLI Orchestrator MCP — derives test plans from code, runs them sequentially across iOS/Android targets, returns structured fix context to Claude.",
+  "type": "module",
+  "bin": {
+    "rn-cli-orchestrator-mcp": "dist/index.js"
+  },
+  "main": "dist/index.js",
+  "files": [
+    "dist",
+    "skills",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "dev": "tsc -w -p tsconfig.json",
+    "start": "node dist/index.js",
+    "lint": "tsc --noEmit",
+    "test": "node --test --import tsx 'src/**/*.test.ts'",
+    "clean": "rm -rf dist"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@babel/parser": "^7.25.0",
+    "@babel/traverse": "^7.25.0",
+    "@babel/types": "^7.25.0",
+    "@modelcontextprotocol/sdk": "^1.0.4",
+    "source-map": "^0.7.4",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/babel__traverse": "^7.20.6",
+    "@types/node": "^20.14.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.5.0"
+  }
+}

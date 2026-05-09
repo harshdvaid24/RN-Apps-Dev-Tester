@@ -1,0 +1,15 @@
+{
+  "mcpServers": {
+    "rn-cli-orchestrator": {
+      "command": "node",
+      "args": ["./node_modules/rn-cli-orchestrator-mcp/dist/index.js"],
+      "env": {
+        "RN_PROJECT_ROOT": "${workspaceFolder}",
+        "MOBILEMCP_DISABLE_TELEMETRY": "1",
+        "XCODEBUILDMCP_TELEMETRY": "off",
+        "DO_NOT_TRACK": "1",
+        "RN_MCP_LOG_LEVEL": "info"
+      }
+    }
+  }
+}
