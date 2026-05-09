@@ -25,19 +25,24 @@ export async function isEmulatorBooted(serial: string): Promise<boolean> {
   return r?.exitCode === 0 && r.stdout.trim() === "1";
 }
 
-export async function startEmulator(avdName: string): Promise<string> {
-  // Best-effort start via emulator binary (not in allowlist); we expect the
-  // user to have an emulator already booted in v2 milestone 4. If not, advise.
-  // Returns the serial of an emulator after boot.
-  const deadline = Date.now() + 90_000;
+export async function startEmulator(avdName: string, opts: { noWindow?: boolean; noSnapshot?: boolean } = {}): Promise<string> {
+  // Spawn emulator detached; it'll add a new emulator-NNNN serial within ~30-60s.
+  const { spawn } = await import("node:child_process");
+  const args = ["-avd", avdName];
+  if (opts.noWindow) args.push("-no-window");
+  if (opts.noSnapshot) args.push("-no-snapshot-load");
+  const child = spawn("emulator", args, { detached: true, stdio: "ignore" });
+  child.unref();
+
+  const deadline = Date.now() + 120_000;
   while (Date.now() < deadline) {
     const devices = await listDevices();
     const booted = devices.find((d) => d.state === "device" && d.serial.startsWith("emulator-"));
-    if (booted) return booted.serial;
-    await new Promise((r) => setTimeout(r, 1500));
+    if (booted && (await isEmulatorBooted(booted.serial))) return booted.serial;
+    await new Promise((r) => setTimeout(r, 2000));
   }
   throw new Error(
-    `No Android emulator booted within 90s. Start one matching '${avdName}' manually (emulator -avd ${avdName}).`,
+    `Emulator '${avdName}' did not finish booting within 120s. Try: emulator -avd ${avdName} -no-snapshot-load`,
   );
 }
 
@@ -75,6 +80,14 @@ export async function reload(serial: string, applicationId: string): Promise<voi
     "-p",
     applicationId,
   ]);
+}
+
+export async function grantPermission(
+  serial: string,
+  applicationId: string,
+  permission: string,
+): Promise<void> {
+  await run("adb", ["-s", serial, "shell", "pm", "grant", applicationId, permission]);
 }
 
 export async function disableAnimations(serial: string): Promise<void> {
@@ -184,6 +197,7 @@ function parseUiautomatorXml(xml: string): AccessibilityNode {
     const cls = get("class");
     const desc = get("content-desc");
     const resourceId = get("resource-id");
+    const bounds = get("bounds"); // format: "[x1,y1][x2,y2]"
     if (text) node.text = text;
     if (desc) node.label = desc;
     if (resourceId) {
@@ -191,6 +205,16 @@ function parseUiautomatorXml(xml: string): AccessibilityNode {
       if (last) node.testID = last;
     }
     if (cls) node.role = cls;
+    if (bounds) {
+      const bm = bounds.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
+      if (bm) {
+        const x1 = parseInt(bm[1]!, 10);
+        const y1 = parseInt(bm[2]!, 10);
+        const x2 = parseInt(bm[3]!, 10);
+        const y2 = parseInt(bm[4]!, 10);
+        node.frame = { x: x1, y: y1, width: x2 - x1, height: y2 - y1 };
+      }
+    }
     node.children = [];
     const parent = stack[stack.length - 1];
     parent?.children?.push(node);
@@ -203,6 +227,7 @@ export interface FoundElement {
   testID?: string;
   label?: string;
   text?: string;
+  frame?: { x: number; y: number; width: number; height: number };
 }
 
 export async function findElement(
@@ -224,7 +249,12 @@ function findInTree(node: AccessibilityNode, selector: Selector): FoundElement |
     return false;
   };
   if (match(node) && (node.text || node.label || node.testID)) {
-    return { testID: node.testID, label: node.label, text: node.text };
+    return {
+      testID: node.testID,
+      label: node.label,
+      text: node.text,
+      ...(node.frame ? { frame: node.frame } : {}),
+    };
   }
   for (const c of node.children ?? []) {
     const r = findInTree(c, selector);

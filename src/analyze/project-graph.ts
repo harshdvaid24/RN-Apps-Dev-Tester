@@ -276,6 +276,110 @@ interface ExtractedNavigator {
   componentSources: Map<string, string>;
 }
 
+// A "navigator-component function" is a function whose body returns a
+// <X.Navigator>. Its identifier can be used as a `component` prop on a parent
+// navigator's <Screen>, producing nested navigation. We collect these so the
+// graph can model auth → tabs → stack nesting (the standard RN pattern).
+interface NavigatorFunction {
+  funcName: string;       // e.g. "ProfileNavigator"
+  navigator: ExtractedNavigator;
+}
+
+function extractNavigatorFunctionsFromFile(
+  file: ParsedFile,
+  root: string,
+): NavigatorFunction[] {
+  const out: NavigatorFunction[] = [];
+  const navs = extractNavigatorsFromFile(file, root);
+  // Only useful if there are local navigator declarations in this file.
+  if (navs.length === 0) return [];
+
+  // Find function/const declarations whose body returns a <Y.Navigator>.
+  // We attribute the function to whichever ExtractedNavigator matches that Y
+  // (by navigatorName).
+  walk(file, {
+    FunctionDeclaration(path: NodePath<import("@babel/types").FunctionDeclaration>) {
+      if (!path.node.id) return;
+      const navVar = findNavigatorVarInBody(path.node.body);
+      if (!navVar) return;
+      const matched = navs.find((n) => n.navigatorName === navVar);
+      if (matched) out.push({ funcName: path.node.id.name, navigator: matched });
+    },
+    VariableDeclarator(path: NodePath<VariableDeclarator>) {
+      if (path.node.id.type !== "Identifier" || !path.node.init) return;
+      if (
+        path.node.init.type !== "ArrowFunctionExpression" &&
+        path.node.init.type !== "FunctionExpression"
+      ) {
+        return;
+      }
+      const body = path.node.init.body;
+      const navVar =
+        body.type === "BlockStatement"
+          ? findNavigatorVarInBody(body)
+          : findNavigatorVarInExpr(body);
+      if (!navVar) return;
+      const matched = navs.find((n) => n.navigatorName === navVar);
+      if (matched) out.push({ funcName: path.node.id.name, navigator: matched });
+    },
+  });
+
+  return out;
+}
+
+function findNavigatorVarInBody(
+  body: import("@babel/types").BlockStatement,
+): string | undefined {
+  for (const stmt of body.body) {
+    if (stmt.type === "ReturnStatement" && stmt.argument) {
+      const r = findNavigatorVarInExpr(stmt.argument);
+      if (r) return r;
+    }
+  }
+  return undefined;
+}
+
+function findNavigatorVarInExpr(
+  expr: import("@babel/types").Node,
+): string | undefined {
+  if (expr.type === "JSXElement") {
+    const open = expr.openingElement;
+    // <X.Navigator> or wrapping a child <X.Navigator>
+    if (
+      open.name.type === "JSXMemberExpression" &&
+      open.name.property.type === "JSXIdentifier" &&
+      open.name.property.name === "Navigator" &&
+      open.name.object.type === "JSXIdentifier"
+    ) {
+      return open.name.object.name;
+    }
+    for (const child of expr.children) {
+      if (child.type === "JSXElement") {
+        const r = findNavigatorVarInExpr(child);
+        if (r) return r;
+      }
+      if (child.type === "JSXFragment") {
+        for (const c of child.children) {
+          if (c.type === "JSXElement") {
+            const r = findNavigatorVarInExpr(c);
+            if (r) return r;
+          }
+        }
+      }
+    }
+  }
+  if (expr.type === "ParenthesizedExpression") return findNavigatorVarInExpr(expr.expression);
+  if (expr.type === "JSXFragment") {
+    for (const c of expr.children) {
+      if (c.type === "JSXElement") {
+        const r = findNavigatorVarInExpr(c);
+        if (r) return r;
+      }
+    }
+  }
+  return undefined;
+}
+
 function extractNavigatorsFromFile(file: ParsedFile, root: string): ExtractedNavigator[] {
   const imports = collectImports(file);
   const out: ExtractedNavigator[] = [];
@@ -328,6 +432,7 @@ export async function buildProjectGraph(
       navigationTree: [],
       screenRegistry: {},
       rootScreen: "",
+      nestedEntries: {},
       hash: createHash("sha256").update("EMPTY").digest("hex"),
     };
   }
@@ -342,13 +447,24 @@ export async function buildProjectGraph(
 
   // Find all navigator declarations + their <Screen> children.
   const allNavigators: ExtractedNavigator[] = [];
+  // Map: function name (e.g. "ProfileNavigator") → first screen of the
+  // navigator it returns. Used to traverse nested navigators when a parent
+  // navigator's <Screen component={ProfileNavigator}> is encountered.
+  const navFunctionEntry = new Map<string, string>();
   for (const file of parsed) {
     const navs = extractNavigatorsFromFile(file, root);
     allNavigators.push(...navs);
+    for (const nf of extractNavigatorFunctionsFromFile(file, root)) {
+      const first = nf.navigator.screens[0]?.name;
+      if (first) navFunctionEntry.set(nf.funcName, first);
+    }
   }
 
   // Map screen name → component file path (best effort).
   const nameToPath: Record<string, string> = {};
+  // Map screen name → first screen of the nested navigator referenced as its
+  // component, when applicable. Drives BFS edges across navigator boundaries.
+  const nestedEntries = new Map<string, string>();
   const tree: NavigationNode[] = [];
 
   for (const nav of allNavigators) {
@@ -364,6 +480,8 @@ export async function buildProjectGraph(
     for (const s of nav.screens) {
       const path = nav.componentSources.get(s.componentRef);
       if (path) nameToPath[s.name] = path;
+      const nestedFirst = navFunctionEntry.get(s.componentRef);
+      if (nestedFirst) nestedEntries.set(s.name, nestedFirst);
     }
   }
 
@@ -380,12 +498,17 @@ export async function buildProjectGraph(
     }
   }
 
-  // Root screen heuristic: first screen of the first navigator (deepest
-  // navigator nesting could refine this; sufficient for v2 milestone 5).
+  // Root screen heuristic: first screen of the first navigator.
   const rootScreen = tree[0]?.screens[0]?.name ?? "";
   const hash = hashGraph(tree, screenRegistry);
 
-  return { navigationTree: tree, screenRegistry, rootScreen, hash };
+  return {
+    navigationTree: tree,
+    screenRegistry,
+    rootScreen,
+    nestedEntries: Object.fromEntries(nestedEntries),
+    hash,
+  };
 }
 
 export function shortestPathToScreen(
@@ -417,6 +540,11 @@ export function shortestPathToScreen(
     for (const nav of info.navigations) {
       if (nav.target) ensure(name).add(nav.target);
     }
+  }
+  // Nested-navigator edges: a screen whose component is itself a Navigator
+  // function transitions to that nested navigator's first screen.
+  for (const [parent, firstChild] of Object.entries(graph.nestedEntries ?? {})) {
+    ensure(parent).add(firstChild);
   }
 
   // BFS from rootScreen.

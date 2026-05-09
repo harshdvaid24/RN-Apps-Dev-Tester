@@ -49,11 +49,14 @@ export async function resolveTarget(slot: TargetSlot, state: RnMcpState): Promis
     if (booted) {
       return { id: slot, platform: "android", serial: booted.serial };
     }
-    // Try to start an AVD by slot name (best effort; emulator binary not in
-    // allowlist, so we surface a helpful error instead).
-    throw new Error(
-      `No Android emulator booted for slot '${slot}'. Start one first: emulator -avd ${slot}`,
-    );
+    // Auto-start matching AVD. Slot id maps to AVD name with hyphens → underscores
+    // (`pixel-7-api-34` → `Pixel_7_API_34`).
+    const avdName = slot
+      .replace(/-/g, "_")
+      .replace(/\bpixel\b/i, "Pixel")
+      .replace(/\bapi\b/i, "API");
+    const serial = await android.startEmulator(avdName, { noSnapshot: true });
+    return { id: slot, platform: "android", serial, avdName };
   }
 
   throw new Error(`Unknown target slot: ${slot}`);

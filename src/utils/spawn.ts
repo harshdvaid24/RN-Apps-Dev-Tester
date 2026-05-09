@@ -21,6 +21,7 @@ export const ALLOWED_BINARIES = new Set([
   "pnpm",
   "bun",
   "adb",
+  "emulator",
   "gradle",
   "gradlew",
   "./gradlew",

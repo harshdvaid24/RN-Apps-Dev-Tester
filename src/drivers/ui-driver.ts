@@ -23,9 +23,14 @@ const DEFAULT_DEVICE_BOUNDS = { width: 390, height: 844 };
 
 function centerForSelector(s: Selector): { x: number; y: number } {
   if (s.kind === "coord") return { x: s.x, y: s.y };
-  // Selectors that resolved against the a11y tree but lack bounds: fall back
-  // to screen center.
   return { x: DEFAULT_DEVICE_BOUNDS.width / 2, y: DEFAULT_DEVICE_BOUNDS.height / 2 };
+}
+
+function centerOfFrame(frame: { x: number; y: number; width: number; height: number }): {
+  x: number;
+  y: number;
+} {
+  return { x: Math.round(frame.x + frame.width / 2), y: Math.round(frame.y + frame.height / 2) };
 }
 
 export function makeIosDriver(target: Target): UiDriver {
@@ -44,9 +49,7 @@ export function makeIosDriver(target: Target): UiDriver {
       }
       const found = await ios.findElement(udid, selector);
       if (!found) return { ok: false, reason: "element not found in a11y tree" };
-      // idb supports tap-by-AX-id when available — fall back to centered coord
-      // when not. v2 keeps it simple with center-of-screen tap.
-      const c = centerForSelector(selector);
+      const c = found.frame ? centerOfFrame(found.frame) : centerForSelector(selector);
       await ios.idbTap(udid, c.x, c.y);
       return { ok: true };
     },
@@ -55,7 +58,7 @@ export function makeIosDriver(target: Target): UiDriver {
       if (!found && selector.kind !== "coord") {
         return { ok: false, reason: "input not found in a11y tree" };
       }
-      const c = centerForSelector(selector);
+      const c = found?.frame ? centerOfFrame(found.frame) : centerForSelector(selector);
       await ios.idbTap(udid, c.x, c.y);
       await ios.idbType(udid, text);
       return { ok: true };
@@ -101,7 +104,7 @@ export function makeAndroidDriver(target: Target): UiDriver {
       }
       const found = await android.findElement(serial, selector);
       if (!found) return { ok: false, reason: "element not found in uiautomator dump" };
-      const c = centerForSelector(selector);
+      const c = found.frame ? centerOfFrame(found.frame) : centerForSelector(selector);
       await android.tap(serial, c.x, c.y);
       return { ok: true };
     },
@@ -110,7 +113,7 @@ export function makeAndroidDriver(target: Target): UiDriver {
       if (!found && selector.kind !== "coord") {
         return { ok: false, reason: "input not found in uiautomator dump" };
       }
-      const c = centerForSelector(selector);
+      const c = found?.frame ? centerOfFrame(found.frame) : centerForSelector(selector);
       await android.tap(serial, c.x, c.y);
       await android.typeText(serial, text);
       return { ok: true };

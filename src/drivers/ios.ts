@@ -85,6 +85,15 @@ export async function openUrl(udid: string, url: string): Promise<void> {
   await runOrThrow("xcrun", ["simctl", "openurl", udid, url]);
 }
 
+export async function grantPermission(
+  udid: string,
+  service: "all" | "calendar" | "contacts-limited" | "contacts" | "location" | "location-always" | "photos-add" | "photos" | "media-library" | "microphone" | "motion" | "reminders" | "siri",
+  bundleId: string,
+): Promise<void> {
+  // simctl privacy <udid> grant <service> <bundle>
+  await run("xcrun", ["simctl", "privacy", udid, "grant", service, bundleId]);
+}
+
 export async function disableAnimations(udid: string): Promise<void> {
   // Reduce-motion via UIKit accessibility setting.
   await run("xcrun", [
@@ -152,16 +161,24 @@ export async function idbA11yDescribe(udid: string): Promise<AccessibilityNode> 
 
 function adaptIdbNode(raw: unknown): AccessibilityNode {
   if (raw == null || typeof raw !== "object") return {};
+  if (Array.isArray(raw)) return { children: raw.map(adaptIdbNode) };
   const o = raw as Record<string, unknown>;
   const node: AccessibilityNode = {};
   if (typeof o.AXLabel === "string") node.label = o.AXLabel;
   if (typeof o.AXValue === "string") node.text = o.AXValue;
-  if (typeof o.role === "string") node.role = o.role;
+  if (typeof o.role === "string") node.role = o.role as string;
   if (typeof o.AXUniqueId === "string") node.testID = o.AXUniqueId;
-  if (Array.isArray(o.children)) node.children = o.children.map(adaptIdbNode);
-  if (Array.isArray(raw)) {
-    return { children: raw.map(adaptIdbNode) };
+  // idb returns frame as { x, y, width, height }.
+  const frame = o.frame as Record<string, number> | undefined;
+  if (frame && typeof frame.x === "number" && typeof frame.y === "number") {
+    node.frame = {
+      x: frame.x,
+      y: frame.y,
+      width: frame.width ?? 0,
+      height: frame.height ?? 0,
+    };
   }
+  if (Array.isArray(o.children)) node.children = o.children.map(adaptIdbNode);
   return node;
 }
 
@@ -171,15 +188,13 @@ export interface FoundElement {
   testID?: string;
   label?: string;
   text?: string;
-  bounds?: { x: number; y: number; width: number; height: number };
+  frame?: { x: number; y: number; width: number; height: number };
 }
 
 export async function findElement(
   udid: string,
   selector: Selector,
 ): Promise<FoundElement | null> {
-  // Use idb's --json describe and walk the tree client-side; easier than
-  // depending on an idb query DSL that varies between versions.
   const tree = await idbA11yDescribe(udid);
   return findInTree(tree, selector);
 }
@@ -199,6 +214,7 @@ function findInTree(node: AccessibilityNode, selector: Selector): FoundElement |
       testID: node.testID,
       label: node.label,
       text: node.text,
+      ...(node.frame ? { frame: node.frame } : {}),
     };
   }
   for (const c of node.children ?? []) {

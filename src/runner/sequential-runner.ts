@@ -25,6 +25,8 @@ import { ensureBooted, resolveTarget, DEFAULT_TARGETS, type TargetSlot } from ".
 import { updateState, readState } from "../state/store.js";
 import { audit } from "../state/audit.js";
 import { log } from "../utils/logger.js";
+import { loadConfig } from "../utils/config.js";
+import { dryRunPlan } from "./dry-run.js";
 
 export interface TestFeatureOptions {
   root: string;
@@ -34,6 +36,10 @@ export interface TestFeatureOptions {
   failFast?: boolean;
   fixturesSeed?: string;
   maxIterations?: number;
+  // When true, skip device boot/build/install/launch and execute the plan
+  // against a synthetic a11y tree built from the project graph. Useful for
+  // CI sanity checks or for environments without a real simulator.
+  dryRun?: boolean;
 }
 
 function actionsForTarget(c: ClassificationResult, target: Target): Action[] {
@@ -53,6 +59,7 @@ export async function testFeature(opts: TestFeatureOptions): Promise<TestFeature
 
   const meta: ProjectMeta = await discover(root);
   const state: RnMcpState = await readState(root);
+  const config = await loadConfig(root);
 
   // Build / refresh project graph.
   const graph = await buildProjectGraph(root);
@@ -84,6 +91,51 @@ export async function testFeature(opts: TestFeatureOptions): Promise<TestFeature
 
   if (scope.filesChanged.length === 0 && scope.screensAffected.length === 0) {
     return { converged: true, iterationsUsed: 0, perTarget: [], reason: "no changes detected" };
+  }
+
+  // Dry-run path: synthesize results from the project graph without booting
+  // any devices or building the app.
+  if (opts.dryRun) {
+    const dryResults: PerTargetResult[] = [];
+    for (const slot of targets) {
+      const platform: "ios" | "android" = slot.startsWith("pixel") || slot.startsWith("android")
+        ? "android"
+        : "ios";
+      const target = { id: slot, platform, udid: "DRY", serial: "DRY" };
+      const cls = classifyChanges(scope.filesChanged, { metroRunning: true });
+      const bundleId = platform === "ios" ? meta.iosBundleId : meta.androidApplicationId;
+      const plan = generateTestPlan({
+        projectGraph: graph, featureScope: scope, target, bundleId,
+        ...(opts.fixturesSeed !== undefined ? { fixturesSeed: opts.fixturesSeed } : {}),
+        ...(config.testUser ? { testUser: config.testUser } : {}),
+      });
+      const dr = await dryRunPlan(plan, graph);
+      dryResults.push({
+        target: target.id, classification: cls,
+        actionsTaken: platform === "ios" ? cls.ios : cls.android,
+        planSummary: { steps: plan.steps.length, inputs: Object.keys(plan.fixtures) },
+        result: dr.ok ? "pass" : "fail",
+        durationMs: dr.durationMs,
+        ...(dr.ok ? {} : {
+          failure: {
+            failedStep: dr.failedStep!,
+            stepIndex: dr.failedStepIndex ?? 0,
+            totalSteps: plan.steps.length,
+            uiAtFailure: { a11yTree: dr.uiAtFailure ?? { children: [] }, visibleText: [] },
+            logsSlice: { metro: "(dry-run)", runtime: dr.trace.join("\n") },
+            sourceHints: [],
+            probableCauses: [dr.failureReason ?? "unknown"],
+          },
+        }),
+      });
+      // Surface the dry-run trace in the audit log so it's reviewable later.
+      await audit({ tool: "rn.test.feature.dryRun", phase: "info", fields: { target: target.id, trace: dr.trace } }, root);
+    }
+    return {
+      converged: dryResults.every((r) => r.result === "pass"),
+      iterationsUsed: 1,
+      perTarget: dryResults,
+    };
   }
 
   // Compute fingerprints once (per call).
@@ -147,6 +199,7 @@ export async function testFeature(opts: TestFeatureOptions): Promise<TestFeature
       target,
       bundleId,
       ...(opts.fixturesSeed !== undefined ? { fixturesSeed: opts.fixturesSeed } : {}),
+      ...(config.testUser ? { testUser: config.testUser } : {}),
     });
 
     const runResult = await runPlan(plan);

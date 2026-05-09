@@ -94,8 +94,9 @@ export interface ActionDescriptor {
   testID?: string;
   accessibilityLabel?: string;
   text?: string;
-  handlerKind: "navigate" | "dispatch" | "async" | "mutation" | "unknown";
-  handlerTarget?: string;
+  handlerKind: "navigate" | "replace" | "goBack" | "dispatch" | "async" | "mutation" | "unknown";
+  handlerTarget?: string;     // free identifier reference (when not a literal nav target)
+  navigationTarget?: string;  // resolved string literal for navigation.{navigate,push,replace}("X")
   loc: { file: string; line: number };
 }
 
@@ -126,6 +127,10 @@ export interface ProjectGraph {
   navigationTree: NavigationNode[];
   screenRegistry: Record<string, ScreenInfo>;
   rootScreen: string;
+  // For each parent screen whose `component` is itself a navigator function
+  // (e.g. RootStack.Screen component={MainTabs}), the first screen of that
+  // nested navigator. Drives navigation-path BFS across nav boundaries.
+  nestedEntries: Record<string, string>;
   hash: string;
 }
 
@@ -185,6 +190,9 @@ export interface AccessibilityNode {
   testID?: string;
   enabled?: boolean;
   visible?: boolean;
+  // Element bounds in screen coordinates (origin at top-left). When present
+  // the UI driver taps the centroid; otherwise it falls back to screen-center.
+  frame?: { x: number; y: number; width: number; height: number };
   children?: AccessibilityNode[];
 }
 

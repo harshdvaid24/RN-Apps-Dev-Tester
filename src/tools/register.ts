@@ -145,6 +145,7 @@ export function registerAllTools(server: McpServer): void {
       maxIterations: z.number().optional(),
       failFast: z.boolean().optional(),
       fixturesSeed: z.string().optional(),
+      dryRun: z.boolean().optional().describe("Skip device boot/build/install/launch; execute the plan against a synthetic a11y tree built from the project graph"),
     },
     async (args: {
       description?: string;
@@ -153,6 +154,7 @@ export function registerAllTools(server: McpServer): void {
       maxIterations?: number;
       failFast?: boolean;
       fixturesSeed?: string;
+      dryRun?: boolean;
     }) => {
       const root = projectRoot();
       return withAudit("rn.test.feature", args, async () => {
@@ -164,6 +166,7 @@ export function registerAllTools(server: McpServer): void {
           ...(args.maxIterations !== undefined ? { maxIterations: args.maxIterations } : {}),
           ...(args.failFast !== undefined ? { failFast: args.failFast } : {}),
           ...(args.fixturesSeed !== undefined ? { fixturesSeed: args.fixturesSeed } : {}),
+          ...(args.dryRun !== undefined ? { dryRun: args.dryRun } : {}),
         });
         return ok(result);
       });

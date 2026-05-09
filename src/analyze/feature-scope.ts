@@ -125,8 +125,12 @@ export async function detectFeatureScope(opts: DetectScopeOptions): Promise<Feat
     files = await recentlyModifiedFiles(root);
   }
 
-  // Keep relative paths.
-  const filesChanged = files.map((f) => f.replace(/^\.\//, ""));
+  // Keep relative paths and filter out the MCP's own state/audit/log artifacts
+  // (otherwise they get classified as application changes and trigger spurious
+  // rebuilds).
+  const filesChanged = files
+    .map((f) => f.replace(/^\.\//, ""))
+    .filter((f) => !f.startsWith(".rn-mcp/") && f !== ".rn-mcp");
   const storeChanges = filesChanged.filter((f) => classifyFile(f) === "store");
   const screensAffected = mapFilesToScreens(filesChanged, graph, description);
 

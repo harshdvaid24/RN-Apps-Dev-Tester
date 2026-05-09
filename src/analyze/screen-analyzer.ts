@@ -121,14 +121,19 @@ function classifyHandler(
       if (n.type === "CallExpression") {
         const callee = n.callee;
         const calleeStr = stringify(callee);
-        if (calleeStr?.endsWith("navigation.navigate") || calleeStr === "navigate") {
+        // Navigation: navigate / push / replace / goBack / popToTop.
+        if (calleeStr?.endsWith("navigation.navigate") || calleeStr === "navigate" ||
+            calleeStr?.endsWith("navigation.push") || calleeStr === "push") {
           kind = "navigate";
           const arg = n.arguments[0];
           if (arg?.type === "StringLiteral") target = arg.value;
-        } else if (calleeStr?.endsWith("navigation.push") || calleeStr === "push") {
-          kind = "navigate";
+        } else if (calleeStr?.endsWith("navigation.replace") || calleeStr === "replace") {
+          kind = "replace";
           const arg = n.arguments[0];
           if (arg?.type === "StringLiteral") target = arg.value;
+        } else if (calleeStr?.endsWith("navigation.goBack") || calleeStr === "goBack" ||
+                   calleeStr?.endsWith("navigation.popToTop") || calleeStr === "popToTop") {
+          kind = "goBack";
         } else if (calleeStr === "dispatch") {
           kind = "dispatch";
         } else if (calleeStr?.endsWith(".mutate") || calleeStr?.endsWith(".mutateAsync")) {
@@ -256,7 +261,13 @@ export function analyzeScreen(
         if (testID) aDesc.testID = testID;
         if (accessibilityLabel) aDesc.accessibilityLabel = accessibilityLabel;
         if (text ?? buttonTitle) aDesc.text = text ?? buttonTitle;
-        if (handler.target) aDesc.handlerTarget = handler.target;
+        // handler.target is a string literal IFF the handler is navigate/replace
+        // — store it in navigationTarget so the trigger picker can match exactly.
+        if (handler.target && (handler.kind === "navigate" || handler.kind === "replace")) {
+          aDesc.navigationTarget = handler.target;
+        } else if (handler.target) {
+          aDesc.handlerTarget = handler.target;
+        }
         actions.push(aDesc);
       }
     },
